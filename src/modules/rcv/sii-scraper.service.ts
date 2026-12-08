@@ -94,7 +94,7 @@ export class SiiScraperService {
 
       await this.waitForResumenData(page);
 
-      const data = await this.extractFromResumenAndDetail(page);
+      const data = await this.extractFromResumenAndDetail(page, mes, anio);
 
       this.logger.log(`Scraping completado, ${data.length} registros extraidos`);
       return data;
@@ -349,50 +349,101 @@ export class SiiScraperService {
     );
   }
 
+  private readonly RESUMEN_LINKS_SELECTOR =
+    'table[ng-if*="resumenRegistro"] tbody tr a[href*="detalle"]';
+
   private async extractFromResumenAndDetail(
     page: Page,
+    mes: number,
+    anio: number,
   ): Promise<PurchaseApiData[]> {
     const allData: PurchaseApiData[] = [];
 
-    const resumenRows = await page
+    const rowCount = await page
       .locator('table[ng-if*="resumenRegistro"] tbody tr')
-      .all();
-    this.logger.log(`Filas en resumen: ${resumenRows.length}`);
+      .count();
 
-    for (const row of resumenRows) {
-      const link = row.locator('a[href*="detalle"]').first();
-      const tipoDocText = await link.innerText().catch(() => '');
-      const match = tipoDocText.match(/\((\d+)\)/);
-      const tipoDocCode = match ? match[1] : '';
-      const tipoDocName = tipoDocText.replace(/\s*\(\d+\)/, '').trim();
+    // Solo las filas con link al detalle (la fila de totales no tiene link).
+    // Se leen los textos de una vez: después de ir al detalle y volver,
+    // el SII vuelve a renderizar la tabla y los locators de filas no sirven.
+    const tiposDoc = (
+      await page.locator(this.RESUMEN_LINKS_SELECTOR).allInnerTexts()
+    ).map((texto) => {
+      const match = texto.match(/\((\d+)\)/);
+      return {
+        codigo: match ? match[1] : '',
+        nombre: texto.replace(/\s*\(\d+\)/, '').trim(),
+      };
+    });
+    this.logger.log(
+      `Filas en resumen: ${rowCount}, con detalle: ${tiposDoc.length}`,
+    );
 
-      this.logger.log(
-        `Tipo documento: ${tipoDocName} (codigo: ${tipoDocCode})`,
-      );
+    for (let i = 0; i < tiposDoc.length; i++) {
+      const { codigo, nombre } = tiposDoc[i];
+      this.logger.log(`Tipo documento: ${nombre} (codigo: ${codigo})`);
 
-      if (link) {
-        await this.dismissModal(page);
-
-        await link.click({ force: true });
-        await page.waitForTimeout(3000);
-        await this.dismissModal(page);
-
-        await page.waitForTimeout(3000);
-
-        const detailData = await this.extractDetailTable(
-          page,
-          tipoDocCode,
-          tipoDocName,
-        );
-        allData.push(...detailData);
-
-        await page.goBack({ waitUntil: 'domcontentloaded' }).catch(() => {});
-        await page.waitForTimeout(2000);
-        await this.dismissModal(page);
+      if (i > 0) {
+        await this.ensureResumenVisible(page, mes, anio);
       }
+
+      // Se busca el link por su texto; si la tabla cambió de orden, por índice.
+      const links = page.locator(this.RESUMEN_LINKS_SELECTOR);
+      const porTexto = links.filter({ hasText: `(${codigo})` }).first();
+      const link =
+        codigo && (await porTexto.count()) > 0 ? porTexto : links.nth(i);
+
+      if ((await link.count()) === 0) {
+        this.logger.warn(
+          `No se encontro el link al detalle de ${nombre} (${codigo}); se omite`,
+        );
+        continue;
+      }
+
+      await this.dismissModal(page);
+      await link.click({ force: true });
+      await page.waitForTimeout(3000);
+      await this.dismissModal(page);
+      await page.waitForTimeout(3000);
+
+      const detailData = await this.extractDetailTable(page, codigo, nombre);
+      allData.push(...detailData);
+
+      await page.goBack({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      await page.waitForTimeout(2000);
+      await this.dismissModal(page);
     }
 
     return allData;
+  }
+
+  /**
+   * Al volver del detalle, el SII a veces muestra el formulario sin el
+   * resumen. Si los links no reaparecen, se vuelve a consultar el período.
+   */
+  private async ensureResumenVisible(
+    page: Page,
+    mes: number,
+    anio: number,
+  ): Promise<void> {
+    const visible = await page
+      .locator(this.RESUMEN_LINKS_SELECTOR)
+      .first()
+      .waitFor({ state: 'attached', timeout: 15000 })
+      .then(() => true)
+      .catch(() => false);
+    if (visible) return;
+
+    this.logger.warn(
+      `El resumen no reaparecio tras volver del detalle (URL: ${page.url()}); se reconsulta el periodo`,
+    );
+    if (!page.url().includes('consdcvinternetui')) {
+      await page.goto(this.RCV_APP_URL, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(5000);
+    }
+    await this.dismissModal(page);
+    await this.selectPeriod(page, mes, anio);
+    await this.waitForResumenData(page);
   }
 
   private async extractDetailTable(

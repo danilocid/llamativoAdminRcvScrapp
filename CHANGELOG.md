@@ -5,6 +5,12 @@ Todos los cambios notables en este proyecto serán documentados en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/),
 y este proyecto adhiere al [Versionado Semántico](https://semver.org/lang/es/).
 
+## [1.0.6] - 2026-12-08
+
+### Fixed
+
+- **Scraping RCV**: timeout de 20s al hacer click en `a[href*="detalle"]` de la segunda fila del resumen. Ahora se leen los links al detalle al inicio (se omiten filas sin link, como la de totales), se busca cada link por su código de tipo de documento y, si el resumen no reaparece tras volver del detalle, se reconsulta el período. Un tipo de documento sin link se registra y se omite en vez de fallar toda la sincronización
+
 ## [1.0.5] - 2026-10-02
 
 ### Changed
